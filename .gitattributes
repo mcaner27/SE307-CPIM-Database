@@ -1,0 +1,3 @@
+*.sql -text
+*.ddl -text
+*.ddl linguist-language=TSQL

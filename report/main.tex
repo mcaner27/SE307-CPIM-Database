@@ -1,0 +1,488 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}\usepackage[T1]{fontenc}\usepackage{textcomp}
+\usepackage{mathptmx}\usepackage[scaled=0.9]{helvet}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{amsmath,graphicx,booktabs,xltabular,array,xcolor,listings,enumitem,pdflscape,titlesec,needspace,caption,microtype}
+\usepackage[hidelinks]{hyperref}
+\titlespacing*{\section}{0pt}{16pt}{6pt}
+\titlespacing*{\subsection}{0pt}{12pt}{4pt}
+\setlist{itemsep=2pt,topsep=3pt}
+\setlength{\parindent}{0pt}\setlength{\parskip}{6pt}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\setcounter{tocdepth}{2}
+\emergencystretch=2em
+\newcommand{\code}[1]{\texttt{\small #1}}
+\lstset{language=SQL,basicstyle=\ttfamily\footnotesize,keywordstyle=\bfseries\color[HTML]{1F3A5F},commentstyle=\color[HTML]{4B7A4B},stringstyle=\color[HTML]{9A3B26},columns=fullflexible,keepspaces=true,breaklines=true,frame=single,rulecolor=\color[HTML]{B8C2CC},framesep=5pt,showstringspaces=false,morekeywords={TRY,CATCH,THROW}}
+\begin{document}
+\begin{titlepage}\centering
+\vspace*{0.6cm}\includegraphics[width=0.82\textwidth]{logo.png}\par\vspace{1.3cm}
+{\LARGE\bfseries MALTEPE UNIVERSITY\par}\vspace{0.7cm}
+{Faculty of Engineering and Natural Sciences\par Software Engineering Department\par}\vspace{1.4cm}
+{\large\bfseries Term Project --- Part 2\par}\vspace{0.2cm}{Database Management Systems (SE 307)\par}\vspace{1.6cm}
+{\large\bfseries DATABASE IMPLEMENTATION, DATA POPULATION\par AND ANALYTICAL REPORTING FOR THE\par CAPSTONE PROJECT \& INDUSTRY MARKETPLACE (CPIM)\par}\vspace{1.7cm}
+\textbf{Instructor:} Volkan TUNALI\par\vspace{1.3cm}
+\textbf{Project Team:}\par\vspace{0.3cm}
+Engin ÜNAL\par Mehmet Caner KAHRAMAN\par Kutay METİN\par Eymen Elber YILDIZ\par
+\vfill Fall, 2026
+\end{titlepage}
+\tableofcontents\newpage
+
+\section{Introduction}
+This report documents the implementation of the CPIM database that was designed in Part 1. The database is written for Microsoft SQL Server (version 2017 or later). The submission contains three scripts that must be run in this order:
+\begin{enumerate}
+\item \code{01\_schema.ddl} creates the database, 20 tables, all constraints, the indexes and 8 triggers.
+\item \code{02\_seed\_data.sql} loads the synthetic dataset in one transaction.
+\item \code{03\_queries.sql} contains the eight business reports, each written as one statement.
+\end{enumerate}
+The first two scripts can be run again at any time: the first one rebuilds the tables, and the second one replaces the data.
+
+\subsection{Test environment}\label{sec:env}
+% ---- Replace this paragraph after running the scripts on your own SQL Server instance. ----
+All scripts were executed from top to bottom without errors, and every output table in Sections \ref{ch:proof} and \ref{ch:queries} comes from that run on 22 December 2026. The test server was Babelfish for PostgreSQL 5.6, an engine that understands the T-SQL language and the SQL Server network protocol. The scripts have not yet been run on Microsoft SQL Server itself. Two differences matter when the outputs are compared:
+\begin{itemize}
+\item Babelfish cannot resolve the prefix \code{dbo.} of a user-defined function inside a CHECK constraint. For the test run only, this prefix was mapped for \code{fn\_HasRole}. The submitted file contains the standard SQL Server form.
+\item The texts of system errors differ. SQL Server reports, for example, ``The INSERT statement conflicted with the CHECK constraint \ldots''. The error number for CHECK and foreign key violations (547) is the same. A duplicate in a unique \emph{index} has number 2601 in SQL Server and 2627 in Babelfish.
+\end{itemize}
+The results of all eight queries were also recalculated from the raw table rows with a separate Python program. All values matched.
+
+\subsection{Assumptions}
+\begin{itemize}
+\item After approval, a proposal can have the status Approved (waiting for a team), Active (allocated) or Completed. All three count as approved in the reports. Otherwise a project would leave the public catalogue on the day it receives a team.
+\item The current academic year is the year of the latest term that has already started. The queries read it from \code{Academic\_Term}, so no year is typed into them.
+\item The liaison marked with \code{is\_primary\_evaluator} is the primary liaison, who is also the public contact of the project.
+\item Every started period of 24 hours after the deadline counts as one day overdue. A submission that is 35 minutes late is one day overdue.
+\item The late penalty is subtracted as percentage points from the weighted score, as the project text asks. It cannot exceed 100, and a grade cannot fall below 0.
+\item If a team submits more than one version, the latest one counts.
+\end{itemize}
+
+\section{Part 1 refinements}
+The relational design of Part 1 had 18 tables. All of them were kept. During implementation, two tables and four columns were added, one column was replaced, and some definitions were adapted to SQL Server. Figure \ref{fig:schema} shows the updated relational diagram.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}X}
+\caption{Adjustments to the Part 1 design}\label{tab:ref}\\
+\toprule
+\textbf{Change} & \textbf{Justification}\\\midrule\endfirsthead
+\toprule \textbf{Change} & \textbf{Justification}\\\midrule\endhead
+\bottomrule\endlastfoot
+New tables Skill and Student\_\allowbreak{}Skill & Query 7 must count the students who have a skill. In Part 1, student skills were one free-text column (skills\_\allowbreak{}summary), which cannot be counted reliably. Part 1, Section 4.6 already announced this extension. The summary text is kept as a description.\\
+Proposal\_\allowbreak{}Skill: skill\_\allowbreak{}id replaces skill\_\allowbreak{}name & Demand and supply now use the same vocabulary. Different spellings such as ``REST API'' and ``Rest-API'' can no longer split one skill into two.\\
+Academic\_\allowbreak{}Term: start\_\allowbreak{}date, end\_\allowbreak{}date & Query 1 needs the current academic year. Deadlines alone do not show when a term starts.\\
+Team\_\allowbreak{}Membership: seat\_\allowbreak{}no & Turns the limit of five members into a CHECK constraint plus a unique index. Part 1 planned a trigger, but a trigger that counts rows can be bypassed when two members accept at the same moment.\\
+Evaluation: risk\_\allowbreak{}notes & Query 8 must show the recorded risk notes. A CHECK constraint requires a note for every Yellow or Red flag.\\
+Project\_\allowbreak{}Proposal: new status Completed & Without it, projects of past years would still count towards the advising capacity in Query 4.\\
+Filtered unique indexes for assigned\_\allowbreak{}team\_\allowbreak{}id and institutional\_\allowbreak{}id & Both columns are nullable candidate keys. A normal UNIQUE constraint in SQL Server accepts only one NULL, so a second unallocated project would have been rejected.\\
+Role checks with fn\_\allowbreak{}HasRole & Part 1, Section 4.1 named one weakness of the single User table: a foreign key cannot tell whether the user has the correct role. CHECK constraints now test the role, for example that an advisor is a faculty member.\\
+Data types & BOOLEAN became BIT. TIMESTAMP became DATETIME2(0), because TIMESTAMP in SQL Server is a row version number and not a date. TEXT became NVARCHAR(MAX), because TEXT is deprecated. Names use NVARCHAR to store Turkish characters.\\
+IDENTITY keys & Single-column surrogate keys are generated by the database.\\
+\end{xltabular}}
+The conceptual ER diagram changes in the same way: \code{Skill} is a new strong entity. The new relationship between \code{Student} and \code{Skill} is M:N, and so is the one between \code{Proposal\_Revision} and \code{Skill}. No relationship from Part 1 was removed.
+
+\newgeometry{margin=1.4cm}
+\begin{landscape}
+\begin{figure}[p]\centering
+\includegraphics[width=\linewidth,height=0.92\textheight,keepaspectratio]{schema.pdf}
+\caption{Updated relational diagram (20 tables). Green tables are new; yellow columns are new or changed. Arrows point from child to parent. Red arrows: ON DELETE CASCADE. Purple dashed arrow: ON DELETE SET NULL. Grey arrows: ON DELETE NO ACTION.}\label{fig:schema}
+\end{figure}
+\end{landscape}
+\restoregeometry
+
+\section{Schema implementation}
+\subsection{Constraints}
+The schema contains 20 primary keys (9 of them composite), 37 foreign keys, 54 CHECK constraints, 12 UNIQUE constraints and 4 filtered unique indexes. Table \ref{tab:rules} shows where the main business rules are enforced.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\caption{Business rules and the objects that enforce them}\label{tab:rules}\\
+\toprule
+\textbf{Business rule} & \textbf{Enforced by}\\\midrule\endfirsthead
+\toprule \textbf{Business rule} & \textbf{Enforced by}\\\midrule\endhead
+\bottomrule\endlastfoot
+A team has at most 5 members & CK\_\allowbreak{}Membership\_\allowbreak{}SeatRange, CK\_\allowbreak{}Membership\_\allowbreak{}SeatStatus, UX\_\allowbreak{}Membership\_\allowbreak{}Seat\\
+A team needs at least 3 members to bid or to receive a project & trg\_\allowbreak{}Bid\_\allowbreak{}Rules, trg\_\allowbreak{}Proposal\_\allowbreak{}Rules, trg\_\allowbreak{}Membership\_\allowbreak{}Rules\\
+Bid priority is 1 to 5 and unique per team (at most 5 bids) & CK\_\allowbreak{}Bid\_\allowbreak{}PriorityRank, UQ\_\allowbreak{}Bid\_\allowbreak{}RankPerTeam\\
+A team needs at least 3 bids before allocation & trg\_\allowbreak{}Proposal\_\allowbreak{}Rules\\
+A project has at most one team and a team at most one project & UX\_\allowbreak{}Proposal\_\allowbreak{}AssignedTeam\\
+Review scores are 0 to 10, criterion scores 0 to 100 & CK\_\allowbreak{}Review\_\allowbreak{}Scores, CK\_\allowbreak{}Score\_\allowbreak{}Range\\
+A criterion score cannot exceed max\_\allowbreak{}points of the criterion & trg\_\allowbreak{}Score\_\allowbreak{}Rules\\
+Faculty and industry weights add up to 100 & CK\_\allowbreak{}Milestone\_\allowbreak{}TrackWeights\\
+Approval needs two reviews of the latest version and a coordinator & trg\_\allowbreak{}Proposal\_\allowbreak{}Rules, CK\_\allowbreak{}Proposal\_\allowbreak{}Approval\\
+An advisor cannot exceed the advising capacity & trg\_\allowbreak{}Proposal\_\allowbreak{}Rules\\
+Bids cannot change after the bidding deadline & trg\_\allowbreak{}Bid\_\allowbreak{}Rules\\
+A student has one team per academic year & trg\_\allowbreak{}Membership\_\allowbreak{}Rules\\
+Lateness is calculated automatically & trg\_\allowbreak{}Submission\_\allowbreak{}Rules, CK\_\allowbreak{}Submission\_\allowbreak{}Lateness\\
+Only the advisor and the primary liaison grade a team & trg\_\allowbreak{}Evaluation\_\allowbreak{}Evaluator\\
+Every user fills in only the columns of the own role & CK\_\allowbreak{}User\_\allowbreak{}StudentColumns, CK\_\allowbreak{}User\_\allowbreak{}FacultyColumns, CK\_\allowbreak{}User\_\allowbreak{}LiaisonColumns\\
+\end{xltabular}}
+CHECK constraints cover every rule that concerns a single row. Rules that compare several rows or tables use triggers, as announced in Part 1, Section 4.8.
+
+\subsection{Referential actions}
+Every foreign key declares its ON DELETE and ON UPDATE action, and a comment above it in \code{01\_schema.ddl} explains the choice. SQL Server has no RESTRICT keyword; NO ACTION has the same effect.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{l r >{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}X}
+\caption{Referential actions}\label{tab:ra}\\
+\toprule
+\textbf{ON DELETE} & \textbf{Keys} & \textbf{Reason} & \textbf{Child $\rightarrow$ parent}\\\midrule\endfirsthead
+\toprule \textbf{ON DELETE} & \textbf{Keys} & \textbf{Reason} & \textbf{Child $\rightarrow$ parent}\\\midrule\endhead
+\bottomrule\endlastfoot
+CASCADE & 10 & The child is a component of the parent and has no meaning alone. & Student\_\allowbreak{}Skill $\rightarrow$ User, Team\_\allowbreak{}Membership $\rightarrow$ Team, Proposal\_\allowbreak{}Revision $\rightarrow$ Project\_\allowbreak{}Proposal, Proposal\_\allowbreak{}Skill $\rightarrow$ Proposal\_\allowbreak{}Revision, Project\_\allowbreak{}Liaison $\rightarrow$ Project\_\allowbreak{}Proposal, Project\_\allowbreak{}Bid $\rightarrow$ Team, Rubric\_\allowbreak{}Criterion $\rightarrow$ Milestone, Submission\_\allowbreak{}File $\rightarrow$ Submission, Evaluation\_\allowbreak{}Score $\rightarrow$ Evaluation, Student\_\allowbreak{}Multiplier $\rightarrow$ Evaluation\\
+SET NULL & 1 & The link is optional. If an advisor's account is removed, the project continues and waits for a new advisor. & Project\_\allowbreak{}Proposal $\rightarrow$ User\\
+NO ACTION & 26 & The child is an academic, legal or audit record, such as a grade, a review or an approval. Deleting the parent is refused. & All other foreign keys, for example Evaluation $\rightarrow$ Submission\\
+\end{xltabular}}
+ON UPDATE is NO ACTION for all keys that reference an IDENTITY column, because these values never change. The only exception is \code{Proposal\_Skill}: its foreign key contains \code{version\_no}, so ON UPDATE CASCADE keeps the skill list attached if a version is renumbered.
+
+SQL Server refuses a schema in which one delete can reach the same table by two cascade paths (error 1785). For this reason the design has at most one cascade path between any two tables. This was checked with a script that follows all CASCADE and SET NULL keys.
+
+\section{Seed dataset}
+The dataset describes the state of the system on 22 December 2026. It contains one historical term (Fall 2025/26), the running term (Fall 2026/27) and the next term (Spring 2026/27), whose bidding phase is open. People, companies and e-mail domains are fictional. All triggers stay enabled during the load, so each row also passed the cross-row rules.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{X r r}
+\caption{Required and loaded data volume (output of the load check in 02\_seed\_data.sql)}\label{tab:vol}\\
+\toprule
+\textbf{Dataset item} & \textbf{Required} & \textbf{Loaded}\\\midrule\endfirsthead
+\toprule \textbf{Dataset item} & \textbf{Required} & \textbf{Loaded}\\\midrule\endhead
+\bottomrule\endlastfoot
+Academic years & 2 & 2\\
+Students & 30 & 43\\
+Faculty members & 8 & 10\\
+Faculty departments & 2 & 3\\
+Companies & 6 & 7\\
+Sponsorship tiers & 2 & 4\\
+Industry liaisons & 8 & 10\\
+Proposals & 12 & 20\\
+Proposal states & 4 & 6\\
+Teams & 8 & 11\\
+Fewest bids of any team & 3 & 3\\
+Milestones in Fall 2026/\allowbreak{}27 & 3 & 4\\
+Graded submissions & 1 & 27\\
+\end{xltabular}}
+The 20 proposals are in all required states: 7 Approved, 7 Active, 2 Completed, 2 Pending\_Review, 1 Revisions\_Requested and 1 Rejected.
+
+\subsection{Mandatory edge cases}
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3.6cm}}
+\caption{Location of the five mandatory edge cases}\label{tab:edge}\\
+\toprule
+\textbf{Edge case} & \textbf{Where it is in the data} & \textbf{Visible in}\\\midrule\endfirsthead
+\toprule \textbf{Edge case} & \textbf{Where it is in the data} & \textbf{Visible in}\\\midrule\endhead
+\bottomrule\endlastfoot
+1. Project with zero bids & Proposal 11, Accessible Municipality Forms Library & Query 2, first row; Query 3, last row\\
+2. Team without a top-3 choice, assigned manually & Team 9 (Orbit) ranked proposals 6, 4, 7 and 10. The first three went to other teams. Proposal 10 has is\_\allowbreak{}manual\_\allowbreak{}override = 1. & Project\_\allowbreak{}Bid and Project\_\allowbreak{}Proposal\\
+3. Advisor at maximum capacity; advisor without teams & Levent Karaca (2 of 2) and Hakan Tezel (1 of 1) are full. Five faculty members advise no team, for example Orhan Yalçın. & Query 4\\
+4. Late submission with penalty & Submission 8 (Skyline, 2 days, 10\%), submission 12 (Pulse, 1 day, 5\%) and submission 28 (Orbit, Milestone 3, 1 day, 10\%) & Queries 5 and 6\\
+5. High-risk project & Proposal 8 (Tele-Rehabilitation Exercise Tracker), team Pulse: Red flag from the sponsor and Yellow flag from the advisor in Milestone 2, because of low scores and a conflict in the team & Query 8\\
+\end{xltabular}}
+The data also contains smaller traps for the queries: a skill that only an outdated proposal version requires, a skill that only a rejected proposal requires, a resubmitted deliverable, an evaluation that is still missing, and a team whose grade dropped sharply but recovered. Section \ref{ch:queries} shows how the queries handle them.
+
+\section{Integrity proof}\label{ch:proof}
+A test script tried to store invalid data. Each test runs in its own transaction, which is always rolled back, and a CATCH block records the error. Test 2 is the example from the project text, a 6th team member:
+
+\begin{lstlisting}
+-- Test 2: 6th member joins team Quantix (seat 6)
+BEGIN TRY
+    BEGIN TRANSACTION;
+    INSERT INTO dbo.Team_Membership (team_id, student_id, invitation_status, seat_no, invited_at, responded_at)
+    VALUES (5, 143, 'Accepted', 6, '2026-09-20 10:00:00', '2026-09-20 11:00:00');
+    ROLLBACK TRANSACTION;
+    INSERT INTO @result VALUES (2, '6th member joins team Quantix (seat 6)', 'CK_Membership_SeatRange', 'ACCEPTED', NULL, NULL);
+END TRY
+BEGIN CATCH
+    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+    INSERT INTO @result VALUES (2, '6th member joins team Quantix (seat 6)', 'CK_Membership_SeatRange', 'REJECTED', ERROR_NUMBER(), ERROR_MESSAGE());
+END CATCH;
+\end{lstlisting}
+
+All 20 tests have the same structure. Test 1 is a control: it adds a valid 5th member to a team of four and must succeed. This shows that the 6th member is refused because of the team size and not because of another mistake in the statement.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{r >{\raggedright\arraybackslash}p{5.1cm} l l >{\raggedright\arraybackslash}X}
+\caption{Output of the integrity tests (test environment: see Section \ref{sec:env})}\label{tab:int}\\
+\toprule
+\textbf{No.} & \textbf{Attempted data} & \textbf{Outcome} & \textbf{Error} & \textbf{Message (shortened)}\\\midrule\endfirsthead
+\toprule \textbf{No.} & \textbf{Attempted data} & \textbf{Outcome} & \textbf{Error} & \textbf{Message (shortened)}\\\midrule\endhead
+\bottomrule\endlastfoot
+1 & Control: 5th member joins team Signal (4 members) & ACCEPTED & -- & --\\
+2 & 6th member joins team Quantix (seat 6) & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}membership\_\allowbreak{}seatrange"\\
+3 & 6th member reuses seat 3 of team Quantix & REJECTED & 2627 & duplicate key value violates unique constraint "ux\_\allowbreak{}membership\_\allowbreak{}seat..."\\
+4 & 6th member is accepted without a seat & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}membership\_\allowbreak{}seatstatus"\\
+5 & Milestone criterion score of 120 & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}score\_\allowbreak{}range"\\
+6 & Negative milestone criterion score & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}score\_\allowbreak{}range"\\
+7 & Proposal review score of 11 (scale 0-10) & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}review\_\allowbreak{}scores"\\
+8 & Bid with priority rank 0 & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}bid\_\allowbreak{}priorityrank"\\
+9 & Two bids of one team with rank 1 & REJECTED & 2627 & duplicate key value violates unique constraint "uq\_\allowbreak{}bid\_\allowbreak{}rankperteam"\\
+10 & Track weights 70 + 40 = 110 percent & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}milestone\_\allowbreak{}trackweights"\\
+11 & Student GPA of 4.50 & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}user\_\allowbreak{}gpa"\\
+12 & Red flag without risk notes & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}evaluation\_\allowbreak{}risknotes"\\
+13 & A student as project advisor & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}proposal\_\allowbreak{}advisorisfaculty"\\
+14 & Unknown sponsorship tier & REJECTED & 547 & violates check constraint "ck\_\allowbreak{}company\_\allowbreak{}tier"\\
+15 & Deleting a company that has projects & REJECTED & 547 & violates foreign key constraint "fk\_\allowbreak{}user\_\allowbreak{}company"\\
+16 & Second project for team Signal & REJECTED & 2627 & duplicate key value violates unique constraint "ux\_\allowbreak{}proposal\_\allowbreak{}assignedteam..."\\
+17 & 3rd team for an advisor with capacity 2 & REJECTED & 50005 & The advising capacity of this faculty member would be exceeded.\\
+18 & Bid changed after the bidding deadline & REJECTED & 50008 & The bidding deadline of this term has passed.\\
+19 & Student in two teams of the same year & REJECTED & 50006 & A student can belong to only one team per academic year.\\
+20 & Score of 60 where the criterion allows 50 & REJECTED & 50013 & The score exceeds the maximum points, or the criterion belongs to another milestone or evaluator track.\\
+\end{xltabular}}
+Tests 2 to 4 cover every way to add a 6th member. Seat 6 is outside the allowed range, seats 1 to 5 are taken, and an accepted member without a seat is not allowed. Tests 2, 4 to 8 and 10 to 14 are stopped by CHECK constraints, tests 3, 9 and 16 by uniqueness, test 15 by a foreign key and tests 17 to 20 by triggers.
+
+\section{Query results}\label{ch:queries}
+The tables in this section are the complete outputs of \code{03\_queries.sql}. Column headings are shortened where needed.
+
+\needspace{7cm}
+\subsection{Query 1: public project catalogue}
+All approved projects of the current academic year with sponsor, tier, contact and required skills.
+
+{\scriptsize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{2.6cm} >{\raggedright\arraybackslash}p{1.25cm}>{\raggedright\arraybackslash}p{2.75cm}>{\raggedright\arraybackslash}p{2.8cm}>{\raggedright\arraybackslash}p{0.85cm}>{\raggedright\arraybackslash}p{1.2cm}}
+\caption{Result of Query 1 (13 rows)}\label{tab:q1}\\
+\toprule
+\textbf{Project title} & \textbf{Company} & \textbf{Tier} & \textbf{Contact e-mail} & \textbf{Required skills} & \textbf{Term} & \textbf{Available}\\\midrule\endfirsthead
+\toprule \textbf{Project title} & \textbf{Company} & \textbf{Tier} & \textbf{Contact e-mail} & \textbf{Required skills} & \textbf{Term} & \textbf{Available}\\\midrule\endhead
+\bottomrule\endlastfoot
+5G Cell Outage Prediction Dashboard & Norvita Telekom A.Ş. & Platinum & derya.ilgaz@\allowbreak{}norvita-telekom.example & Machine Learning, Python, React, SQL & Fall & Allocated\\
+Accessible Municipality Forms Library & Dijital Erişim Derneği & Non-Profit & melis.arikan@\allowbreak{}dijitalerisim.example & JavaScript, UI/\allowbreak{}UX Design & Fall & Open\\
+Automated Programming Feedback Assistant & Internal Research & Not applicable & zerrin.aktas@\allowbreak{}cpim-university.example & Natural Language Processing, Python & Fall & Open\\
+Fleet Maintenance Record Digitisation & Lojivo Lojistik Yazılımları A.Ş. & Gold & nazli.koral@\allowbreak{}lojivo.example & C\#, JavaScript, SQL & Fall & Allocated\\
+Last-Mile Route Optimisation API & Lojivo Lojistik Yazılımları A.Ş. & Gold & emir.tuna@\allowbreak{}lojivo.example & Docker, Java, REST API Design, SQL & Fall & Allocated\\
+Real-Time Card Fraud Detection Service & Finzora Ödeme Teknolojileri A.Ş. & Gold & okan.bilgin@\allowbreak{}finzora.example & Machine Learning, Python, REST API Design, SQL & Fall & Allocated\\
+Secure Drone Telemetry Gateway & Kestrel Savunma Sistemleri A.Ş. & Platinum & asli.demirtas@\allowbreak{}kestrel-savunma.example & Cybersecurity, Embedded C, FPGA Programming, MQTT & Fall & Allocated\\
+Smart Irrigation Decision Support & AgroPusula Tarım Teknolojileri Ltd. Şti. & Startup & yusuf.harman@\allowbreak{}agropusula.example & MQTT, Python, SQL & Fall & Allocated\\
+Tele-Rehabilitation Exercise Tracker & MediLyra Sağlık Teknolojileri Ltd. Şti. & Startup & ceyda.alkan@\allowbreak{}medilyra.example & Flutter, REST API Design, UI/\allowbreak{}UX Design & Fall & Allocated\\
+Clinic Appointment No-Show Predictor & MediLyra Sağlık Teknolojileri Ltd. Şti. & Startup & ceyda.alkan@\allowbreak{}medilyra.example & Data Visualization, Machine Learning, Python & Spring & Open\\
+Cold Chain Sensor Monitoring & AgroPusula Tarım Teknolojileri Ltd. Şti. & Startup & yusuf.harman@\allowbreak{}agropusula.example & Docker, Embedded C, FPGA Programming, MQTT & Spring & Open\\
+Customer Churn Early Warning Platform & Norvita Telekom A.Ş. & Platinum & derya.ilgaz@\allowbreak{}norvita-telekom.example & Kubernetes, Machine Learning, Python, SQL & Spring & Open\\
+Invoice Reading and Reconciliation Service & Finzora Ödeme Teknolojileri A.Ş. & Gold & okan.bilgin@\allowbreak{}finzora.example & Java, REST API Design, SQL & Spring & Open\\
+\end{xltabular}}
+
+\begin{itemize}
+\item The database has 20 proposals. Three belong to 2025/26 and four are not approved (pending, rejected or in revision). The remaining 13 are listed.
+\item The fraud detection project has two versions. Version 1 required Apache Spark and Kubernetes; the output shows only the skills of version 2.
+\item The internal research project has no company and no liaison. It still appears because of the LEFT JOINs, with the submitting faculty member as contact.
+\item The 5G project has two liaisons, but only the primary one is shown, so no project is listed twice.
+\end{itemize}
+\needspace{7cm}
+\subsection{Query 2: unmatched proposals and at-risk teams}
+Approved projects without any bid, and active teams that have bids but no project.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}p{2.6cm} r >{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{2.0cm} r >{\raggedright\arraybackslash}p{4.6cm}}
+\caption{Result of Query 2 (3 rows)}\label{tab:q2}\\
+\toprule
+\textbf{Issue type} & \textbf{ID} & \textbf{Project or team} & \textbf{Term} & \textbf{Bids} & \textbf{Details}\\\midrule\endfirsthead
+\toprule \textbf{Issue type} & \textbf{ID} & \textbf{Project or team} & \textbf{Term} & \textbf{Bids} & \textbf{Details}\\\midrule\endhead
+\bottomrule\endlastfoot
+Project without bids & 11 & Accessible Municipality Forms Library & 2026/\allowbreak{}27 Fall & 0 & Sponsor: Dijital Erişim Derneği\\
+Team without project & 10 & Nova & 2026/\allowbreak{}27 Spring & 3 & Team lead: metehan.kurt@\allowbreak{}std.cpim-university.example\\
+Team without project & 11 & CodeHarbor & 2026/\allowbreak{}27 Spring & 4 & Team lead: rana.turkmen@\allowbreak{}std.cpim-university.example\\
+\end{xltabular}}
+
+\begin{itemize}
+\item Proposal 11 is the only approved project that does not occur in Project\_Bid (edge case 1). The unapproved proposals 13, 18, 19 and 20 have no bids either, but they are correctly left out.
+\item There are 11 teams and 9 allocated projects. The two teams without a project are Nova and CodeHarbor, whose bidding phase is still open.
+\end{itemize}
+\needspace{7cm}
+\subsection{Query 3: bidding popularity and competition index}
+Number of bids, number of first choices and competition index (bids divided by capacity) for every approved project.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X l r r r r}
+\caption{Result of Query 3 (16 rows)}\label{tab:q3}\\
+\toprule
+\textbf{Project title} & \textbf{Term} & \textbf{Bids} & \textbf{\#1 choices} & \textbf{Capacity} & \textbf{Index}\\\midrule\endfirsthead
+\toprule \textbf{Project title} & \textbf{Term} & \textbf{Bids} & \textbf{\#1 choices} & \textbf{Capacity} & \textbf{Index}\\\midrule\endhead
+\bottomrule\endlastfoot
+Real-Time Card Fraud Detection Service & 2026/\allowbreak{}27 Fall & 7 & 4 & 1 & 7.00\\
+5G Cell Outage Prediction Dashboard & 2026/\allowbreak{}27 Fall & 6 & 1 & 1 & 6.00\\
+Last-Mile Route Optimisation API & 2026/\allowbreak{}27 Fall & 4 & 0 & 1 & 4.00\\
+Secure Drone Telemetry Gateway & 2026/\allowbreak{}27 Fall & 3 & 1 & 1 & 3.00\\
+Customer Churn Early Warning Platform & 2026/\allowbreak{}27 Spring & 2 & 2 & 1 & 2.00\\
+Smart Meter Consumption Dashboard & 2025/\allowbreak{}26 Fall & 2 & 1 & 1 & 2.00\\
+Tele-Rehabilitation Exercise Tracker & 2026/\allowbreak{}27 Fall & 2 & 1 & 1 & 2.00\\
+Warehouse Slot Optimisation Tool & 2025/\allowbreak{}26 Fall & 2 & 1 & 1 & 2.00\\
+Clinic Appointment No-Show Predictor & 2026/\allowbreak{}27 Spring & 2 & 0 & 1 & 2.00\\
+Digital Literacy Course Portal & 2025/\allowbreak{}26 Fall & 2 & 0 & 1 & 2.00\\
+Invoice Reading and Reconciliation Service & 2026/\allowbreak{}27 Spring & 2 & 0 & 1 & 2.00\\
+Smart Irrigation Decision Support & 2026/\allowbreak{}27 Fall & 2 & 0 & 1 & 2.00\\
+Automated Programming Feedback Assistant & 2026/\allowbreak{}27 Fall & 1 & 0 & 1 & 1.00\\
+Cold Chain Sensor Monitoring & 2026/\allowbreak{}27 Spring & 1 & 0 & 1 & 1.00\\
+Fleet Maintenance Record Digitisation & 2026/\allowbreak{}27 Fall & 1 & 0 & 1 & 1.00\\
+Accessible Municipality Forms Library & 2026/\allowbreak{}27 Fall & 0 & 0 & 1 & 0.00\\
+\end{xltabular}}
+
+\begin{itemize}
+\item The bids add up to 39, which is the number of rows in Project\_Bid. The first choices add up to 11, exactly one per team.
+\item The project without bids shows 0 and not 1. The query counts \code{b.team\_id} after a LEFT JOIN, and COUNT ignores NULL.
+\item All seven teams of Fall 2026/27 ranked the fraud detection project, so its index is 7.00 and it is at the top.
+\end{itemize}
+\needspace{7cm}
+\subsection{Query 4: faculty advising workload and capacity audit}
+Quota, current teams, remaining capacity and workload status of every faculty member.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{5.2cm} r r r l}
+\caption{Result of Query 4 (10 rows)}\label{tab:q4}\\
+\toprule
+\textbf{Faculty member} & \textbf{Department} & \textbf{Quota} & \textbf{Teams} & \textbf{Remaining} & \textbf{Workload Status}\\\midrule\endfirsthead
+\toprule \textbf{Faculty member} & \textbf{Department} & \textbf{Quota} & \textbf{Teams} & \textbf{Remaining} & \textbf{Workload Status}\\\midrule\endhead
+\bottomrule\endlastfoot
+Cem Bozkurt & Computer Engineering & 2 & 1 & 1 & Available\\
+Ebru Şimşek & Computer Engineering & 2 & 0 & 2 & Inactive\\
+Orhan Yalçın & Computer Engineering & 2 & 0 & 2 & Inactive\\
+Zerrin Aktaş & Computer Engineering & 3 & 1 & 2 & Available\\
+Tolga Erdem & Electrical and Electronics Engineering & 1 & 0 & 1 & Inactive\\
+Hakan Tezel & Software Engineering & 1 & 1 & 0 & Full\\
+Levent Karaca & Software Engineering & 2 & 2 & 0 & Full\\
+Nermin Aksoy & Software Engineering & 2 & 0 & 2 & Inactive\\
+Pelin Gürsoy & Software Engineering & 2 & 0 & 2 & Inactive\\
+Selin Uçar & Software Engineering & 3 & 2 & 1 & Available\\
+\end{xltabular}}
+
+\begin{itemize}
+\item All 10 faculty members are listed. The five without a team remain visible because the status filter is in the ON clause of the LEFT JOIN.
+\item The team counts add up to 7, the number of Active projects.
+\item Ebru Şimşek and Pelin Gürsoy advised teams in 2025/26. These projects are Completed, so both are correctly shown as Inactive.
+\item Edge case 3 is visible: two advisors are Full and five are Inactive.
+\end{itemize}
+\needspace{7cm}
+\subsection{Query 5: milestone submission compliance and penalty report}
+All submissions for Milestone 1 of the current academic year with delay and penalty.
+
+{\scriptsize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{l >{\raggedright\arraybackslash}X r l l l r r r}
+\caption{Result of Query 5 (8 rows)}\label{tab:q5}\\
+\toprule
+\textbf{Team} & \textbf{Project title} & \textbf{Ver.} & \textbf{Latest} & \textbf{Due date} & \textbf{Submitted} & \textbf{Days} & \textbf{\%/\allowbreak{}day} & \textbf{Penalty \%}\\\midrule\endfirsthead
+\toprule \textbf{Team} & \textbf{Project title} & \textbf{Ver.} & \textbf{Latest} & \textbf{Due date} & \textbf{Submitted} & \textbf{Days} & \textbf{\%/\allowbreak{}day} & \textbf{Penalty \%}\\\midrule\endhead
+\bottomrule\endlastfoot
+GreenByte & Smart Irrigation Decision Support & 1 & Yes & 2026-10-30 23:59 & 2026-10-28 15:32 & 0 & 5.00 & 0.00\\
+Orbit & Fleet Maintenance Record Digitisation & 1 & Yes & 2026-10-30 23:59 & 2026-10-30 14:15 & 0 & 5.00 & 0.00\\
+Pulse & Tele-Rehabilitation Exercise Tracker & 1 & Yes & 2026-10-30 23:59 & 2026-10-31 00:35 & 1 & 5.00 & 5.00\\
+Quantix & Real-Time Card Fraud Detection Service & 1 & No & 2026-10-30 23:59 & 2026-10-26 03:23 & 0 & 5.00 & 0.00\\
+Quantix & Real-Time Card Fraud Detection Service & 2 & Yes & 2026-10-30 23:59 & 2026-10-30 06:23 & 0 & 5.00 & 0.00\\
+RouteX & Last-Mile Route Optimisation API & 1 & Yes & 2026-10-30 23:59 & 2026-10-29 17:06 & 0 & 5.00 & 0.00\\
+Signal & 5G Cell Outage Prediction Dashboard & 1 & Yes & 2026-10-30 23:59 & 2026-10-28 20:57 & 0 & 5.00 & 0.00\\
+Skyline & Secure Drone Telemetry Gateway & 1 & Yes & 2026-10-30 23:59 & 2026-11-01 13:42 & 2 & 5.00 & 10.00\\
+\end{xltabular}}
+
+\begin{itemize}
+\item Skyline submitted 1 day and 13.7 hours after the deadline. This counts as 2 days, so the penalty is $2 \times 5\% = 10\%$.
+\item Pulse was only 35 minutes late. This is already one started day, so the penalty is 5\%.
+\item Quantix submitted two versions. Both are listed, and version 2 is marked as the graded one.
+\item All submissions before the deadline show 0 days and no penalty.
+\end{itemize}
+\needspace{7cm}
+\subsection{Query 6: comprehensive milestone gradebook}
+The final grade of each team for Milestone 1. It combines the rubric scores of both evaluators, the track weights and the late penalty.
+
+{\scriptsize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{l >{\raggedright\arraybackslash}X r r c r r r l}
+\caption{Result of Query 6 (7 rows)}\label{tab:q6}\\
+\toprule
+\textbf{Team} & \textbf{Project title} & \textbf{Faculty} & \textbf{Industry} & \textbf{Weight} & \textbf{Weighted} & \textbf{Penalty} & \textbf{Final} & \textbf{Status}\\\midrule\endfirsthead
+\toprule \textbf{Team} & \textbf{Project title} & \textbf{Faculty} & \textbf{Industry} & \textbf{Weight} & \textbf{Weighted} & \textbf{Penalty} & \textbf{Final} & \textbf{Status}\\\midrule\endhead
+\bottomrule\endlastfoot
+Quantix & Real-Time Card Fraud Detection Service & 92.23 & 96.20 & 60 /\allowbreak{} 40 & 93.82 & 0.00 & 93.82 & Final\\
+GreenByte & Smart Irrigation Decision Support & 90.85 & 88.60 & 60 /\allowbreak{} 40 & 89.95 & 0.00 & 89.95 & Final\\
+Signal & 5G Cell Outage Prediction Dashboard & 88.43 & 91.20 & 60 /\allowbreak{} 40 & 89.54 & 0.00 & 89.54 & Final\\
+RouteX & Last-Mile Route Optimisation API & 80.55 & 77.40 & 60 /\allowbreak{} 40 & 79.29 & 0.00 & 79.29 & Final\\
+Orbit & Fleet Maintenance Record Digitisation & 75.55 & 71.80 & 60 /\allowbreak{} 40 & 74.05 & 0.00 & 74.05 & Final\\
+Skyline & Secure Drone Telemetry Gateway & 82.35 & 79.80 & 60 /\allowbreak{} 40 & 81.33 & 10.00 & 71.33 & Final\\
+Pulse & Tele-Rehabilitation Exercise Tracker & 77.35 & 74.20 & 60 /\allowbreak{} 40 & 76.09 & 5.00 & 71.09 & Final\\
+\end{xltabular}}
+
+\begin{itemize}
+\item The grade of Skyline can be checked by hand. Each score is divided by its maximum and multiplied by its weight:
+\[ \text{Faculty} = \tfrac{42.5}{50}\cdot 40 + \tfrac{40.5}{50}\cdot 35 + \tfrac{16}{20}\cdot 25 = 82.35, \qquad \text{Industry} = \tfrac{83}{100}\cdot 60 + \tfrac{7.5}{10}\cdot 40 = 79.80 \]
+\[ 0.6 \cdot 82.35 + 0.4 \cdot 79.80 = 81.33, \qquad 81.33 - 10.00 = 71.33 \]
+\item The penalties are the same as in Query 5: 10 for Skyline and 5 for Pulse. Without the penalty, Skyline would be fourth instead of sixth.
+\item Quantix has two submission versions but appears once, because only the latest version is graded.
+\item Normalisation is necessary, because the criteria have different maximum points (10, 20, 50 and 100).
+\item For Milestone 3, whose weights are 50 / 50, the same query shows ``Evaluation missing'' for Signal, because its sponsor has not graded yet. The query does not invent a grade in this case.
+\end{itemize}
+\needspace{7cm}
+\subsection{Query 7: industry demand vs. student skill supply}
+For every skill: the number of approved industry projects that require it, the number of students who have it, and the ratio of both.
+
+{\scriptsize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X l r r r l}
+\caption{Result of Query 7 (20 rows)}\label{tab:q7}\\
+\toprule
+\textbf{Skill} & \textbf{Category} & \textbf{Demand (projects)} & \textbf{Supply (students)} & \textbf{Ratio} & \textbf{Status}\\\midrule\endfirsthead
+\toprule \textbf{Skill} & \textbf{Category} & \textbf{Demand (projects)} & \textbf{Supply (students)} & \textbf{Ratio} & \textbf{Status}\\\midrule\endhead
+\bottomrule\endlastfoot
+FPGA Programming & Embedded & 2 & 0 & 0.00 & No supply\\
+Kubernetes & DevOps & 1 & 1 & 1.00 & Short supply\\
+Machine Learning & Data & 4 & 7 & 1.75 & Short supply\\
+MQTT & Embedded & 3 & 7 & 2.33 & Short supply\\
+UI/\allowbreak{}UX Design & Design & 3 & 7 & 2.33 & Short supply\\
+REST API Design & Web & 5 & 15 & 3.00 & Sufficient\\
+JavaScript & Programming & 3 & 9 & 3.00 & Sufficient\\
+C\# & Programming & 1 & 3 & 3.00 & Sufficient\\
+SQL & Data & 9 & 29 & 3.22 & Sufficient\\
+Python & Programming & 6 & 21 & 3.50 & Sufficient\\
+Embedded C & Embedded & 2 & 7 & 3.50 & Sufficient\\
+React & Web & 2 & 8 & 4.00 & Sufficient\\
+Docker & DevOps & 2 & 9 & 4.50 & Sufficient\\
+Cybersecurity & Security & 1 & 7 & 7.00 & Sufficient\\
+Data Visualization & Data & 1 & 7 & 7.00 & Sufficient\\
+Flutter & Mobile & 1 & 7 & 7.00 & Sufficient\\
+Java & Programming & 2 & 15 & 7.50 & Sufficient\\
+Apache Spark & Data & 0 & 1 & \textit{NULL} & No industry demand\\
+Blockchain & Security & 0 & 0 & \textit{NULL} & No industry demand\\
+Natural Language Processing & Data & 0 & 2 & \textit{NULL} & No industry demand\\
+\end{xltabular}}
+
+\begin{itemize}
+\item All 20 skills are listed, also those without demand or supply.
+\item FPGA Programming is required by two projects, but no student has it. This is the largest gap.
+\item Natural Language Processing is required by an internal research project and by a pending proposal. Neither is an approved industry project, so the demand is 0.
+\item Apache Spark was only required by the old version 1 of the fraud detection project, and Blockchain only by the rejected proposal. Both show a demand of 0.
+\item Without demand, the ratio is NULL and not a division error. The status ``Short supply'' means fewer than three skilled students per project, which is the minimum team size.
+\end{itemize}
+\needspace{7cm}
+\subsection{Query 8: high-risk team early warning monitor}
+Active teams with a Yellow or Red flag, or with a drop of more than 15 points between their last two graded milestones.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{l >{\raggedright\arraybackslash}p{1.7cm}>{\raggedright\arraybackslash}p{3.2cm} r >{\raggedright\arraybackslash}X}
+\caption{Result of Query 8 (3 rows)}\label{tab:q8}\\
+\toprule
+\textbf{Team} & \textbf{Advisor} & \textbf{Offending milestone} & \textbf{Average} & \textbf{Risk notes}\\\midrule\endfirsthead
+\toprule \textbf{Team} & \textbf{Advisor} & \textbf{Offending milestone} & \textbf{Average} & \textbf{Risk notes}\\\midrule\endhead
+\bottomrule\endlastfoot
+Pulse & Cem Bozkurt & Milestone 2: Architecture and Design & 63.10 & Red flag by Ceyda Alkan: High risk: low scores, unresolved conflict between two members and no answer to our data protection questions. \textbar{} Yellow flag by Cem Bozkurt: Database design does not cover the therapist panel; workload is unevenly shared.\\
+Orbit & Selin Uçar & Milestone 3: Working Prototype & 73.55 & Yellow flag by Selin Uçar: Prototype was submitted late and one member missed two advisor meetings.\\
+RouteX & Zerrin Aktaş & Milestone 3: Working Prototype & 75.14 & Grade dropped by 21.32 points (83.72 to 62.40)\\
+\end{xltabular}}
+
+\begin{itemize}
+\item Table \ref{tab:hist} lists all milestone grades. Each of the two rules finds at least one team that the other rule does not find.
+\item Pulse has a Red and a Yellow flag in the same milestone. Both notes are combined in one row (edge case 5).
+\item RouteX received no flag at all. Only the drop from 83.72 to 62.40 (21.32 points) reveals the problem.
+\item GreenByte lost 18.11 points between Milestones 1 and 2 but recovered in Milestone 3. The rule looks at the most recent milestone, so the team is not reported.
+\item Signal has no complete grade for Milestone 3. The missing grade is left out and is not treated as a drop to 0.
+\item BitForge had a Yellow flag in 2025/26. That project is completed, so it needs no early warning.
+\end{itemize}
+\needspace{5cm}
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}
+\begin{xltabular}{\linewidth}{l r r r >{\raggedright\arraybackslash}X}
+\caption{Final milestone grades of the active teams (independent calculation)}\label{tab:hist}\\
+\toprule
+\textbf{Team} & \textbf{Milestone 1} & \textbf{Milestone 2} & \textbf{Milestone 3} & \textbf{Reported because of}\\\midrule\endfirsthead
+\toprule \textbf{Team} & \textbf{Milestone 1} & \textbf{Milestone 2} & \textbf{Milestone 3} & \textbf{Reported because of}\\\midrule\endhead
+\bottomrule\endlastfoot
+Signal & 89.54 & 89.20 & not complete & not reported\\
+Skyline & 71.33 & 80.10 & 80.60 & not reported\\
+Quantix & 93.82 & 93.82 & 94.45 & not reported\\
+RouteX & 79.29 & 83.72 & 62.40 & Drop of 21.32 points (Milestone 3)\\
+Pulse & 71.09 & 56.10 & 62.10 & Red and Yellow flag (Milestone 2)\\
+GreenByte & 89.95 & 71.84 & 84.45 & not reported\\
+Orbit & 74.05 & 76.26 & 70.35 & Yellow flag (Milestone 3)\\
+\end{xltabular}}
+
+\section{Conclusion}
+The reports already show patterns that the department could act on. In Fall 2026/27, seven teams bid on one fraud detection project, while a project of a non-profit sponsor received no bid. Two approved projects need FPGA skills that no student has. RouteX lost 21 points in one milestone although neither evaluator raised a flag, which is the reason why the monitor checks both flags and grades.
+
+The implementation has three known limits. The minimum team size is checked when a team bids or receives a project, not when it is created, because a new team starts with one member. The deadline trigger blocks new and changed bids, but it does not block the deletion of a bid after the deadline. The role checks call a function for every row, so a bulk load of many thousand rows would be slower than with plain foreign keys.
+\end{document}
